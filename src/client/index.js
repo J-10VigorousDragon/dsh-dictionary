@@ -17,6 +17,9 @@ window.__ModuleLoader__.load({
     const OVERLAY_ID = 'dsh-dictionary-selection'
     const RPC = '/dict-rpc'
     const SETTINGS_KEY = 'dsh-dictionary.settings.v1'
+    const ZH_DICT_NAME = 'CC-CEDICT 汉英'
+    /** 含 CJK ⇒ 按汉英查询。 */
+    const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
 
     /* ---------------- 设置（模块级共享，供页面与浮层同步） ---------------- */
 
@@ -88,7 +91,8 @@ window.__ModuleLoader__.load({
         if (!synth) return
         synth.cancel()
         const utter = new SpeechSynthesisUtterance(word)
-        utter.lang = 'en-US'
+        // 中文词条用中文语音，英文词条用美音
+        utter.lang = CJK_RE.test(String(word || '')) ? 'zh-CN' : 'en-US'
         utter.rate = 0.92
         synth.speak(utter)
       } catch (error) {
@@ -231,6 +235,10 @@ window.__ModuleLoader__.load({
 
     function PhoneticGroup(props) {
       const entry = props.entry || {}
+      // 汉英条目：phonetic 是带声调拼音，不套斜杠、不挂「美/英」标签
+      if (entry.lang === 'zh' || entry.dict === ZH_DICT_NAME) {
+        return entry.phonetic ? h('span', { className: 'dsd-pho dsd-pho-plain' }, entry.phonetic) : null
+      }
       const us = usPhonetic(entry)
       const gb = gbPhonetic(entry)
       const plain = formatPhonetic(entry.phonetic)
@@ -285,6 +293,7 @@ window.__ModuleLoader__.load({
       '.dsd-word-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;}',
       '.dsd-word-line{display:flex;align-items:baseline;flex-wrap:wrap;gap:10px;min-width:0;}',
       '.dsd-word{font-size:29px;font-weight:680;line-height:1.15;letter-spacing:.2px;word-break:break-word;}',
+      '.dsd-trad{font-size:15px;color:var(--dsw-alias-label-tertiary);font-weight:400;}',
       '.dsd-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto;}',
       '.dsd-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:background .15s,color .15s;}',
       '.dsd-icon-btn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);}',
@@ -579,8 +588,10 @@ window.__ModuleLoader__.load({
         const ready = dicts.filter((item) => item.ok).length
         const words = dicts.reduce((total, item) => total + (item.ok ? Number(item.wordcount) || 0 : 0), 0)
         const names = dicts.filter((item) => item.ok).map((item) => item.name).join(' · ')
+        const zhSize = Number(status.cedictSize) || 0
+        const zhPart = zhSize ? ' · 汉英 ' + zhSize.toLocaleString('en-US') : ''
         if (!ready) return '未找到可用词库，请在插件配置里指定 StarDict 词典目录'
-        return names + ' · ' + words.toLocaleString('en-US') + ' 词条 · 单词本 ' + count + ' 个'
+        return names + ' · ' + words.toLocaleString('en-US') + ' 词条' + zhPart + ' · 单词本 ' + count + ' 个'
       }, [status, statusError, count])
 
       const tabBadge = count > 0 ? h('span', { className: 'dsd-badge' }, String(count)) : null
@@ -639,7 +650,7 @@ window.__ModuleLoader__.load({
               ref: inputRef,
               className: 'dsd-input',
               value: query,
-              placeholder: '输入英文单词，回车查询',
+              placeholder: '输入英文单词或中文词，回车查询',
               spellCheck: false,
               autoComplete: 'off',
               autoFocus: true,
@@ -687,7 +698,14 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { style: { minWidth: 0 } },
-                  h('div', { className: 'dsd-word-line' }, h('span', { className: 'dsd-word' }, entry.word)),
+                  h(
+                    'div',
+                    { className: 'dsd-word-line' },
+                    h('span', { className: 'dsd-word' }, entry.word),
+                    entry.trad && entry.trad !== entry.word
+                      ? h('span', { className: 'dsd-trad' }, entry.trad)
+                      : null,
+                  ),
                   h('div', { className: 'dsd-word-line', style: { marginTop: 6 } }, h(PhoneticGroup, { entry })),
                 ),
                 h(
@@ -712,7 +730,14 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { key: (group.dict || '') + index },
-                  (result.entries || []).length > 1 ? h('div', { className: 'dsd-dict-tag' }, group.dict || '词典') : null,
+                  // 多读音的中文词条不重复打「词典名」，改成「读音 N」；英汉仍按词典分组
+                  group.lang === 'zh'
+                    ? (result.entries || []).length > 1
+                      ? h('div', { className: 'dsd-dict-tag' }, '读音 ' + (index + 1) + ' / ' + result.entries.length)
+                      : null
+                    : (result.entries || []).length > 1
+                      ? h('div', { className: 'dsd-dict-tag' }, group.dict || '词典')
+                      : null,
                   h(
                     'div',
                     { className: 'dsd-defs' },
@@ -753,11 +778,11 @@ window.__ModuleLoader__.load({
           ? h(
               'div',
               { className: 'dsd-hint' },
-              h('div', null, '支持离线查词与划词：输入单词回车查询；在页面任意位置选中英文单词会弹出释义卡片（可在右上角关闭划词查询）。词形变化（如 glasses → glass）会自动回退。'),
+              h('div', null, '双向离线查词：输入英文单词查中文释义（美/英双音标），输入中文词查英文（带拼音）；在页面任意位置选中英文或中文词都会弹出释义卡片（可在右上角关闭划词查询）。英文词形变化（如 glasses → glass）自动回退。'),
               h(
                 'div',
                 { className: 'dsd-chips' },
-                ['serendipity', 'ubiquitous', 'resilience', 'ephemeral', 'ambiguous'].map((item) =>
+                ['serendipity', 'ubiquitous', 'resilience', '中国', '漂亮', '打'].map((item) =>
                   h('button', { key: item, type: 'button', className: 'dsd-chip', onClick: () => doLookup(item) }, item),
                 ),
               ),
@@ -856,8 +881,17 @@ window.__ModuleLoader__.load({
                     h(
                       'div',
                       { className: 'dsd-cell-pho' },
-                      item.phoneticUs ? h('em', null, '美') : item.phoneticGb ? h('em', null, '英') : null,
-                      formatPhonetic(firstReading(item.phoneticUs || item.phoneticGb) || item.phonetic) || '—',
+                      // 汉英条目只有拼音，直接原样显示；英汉条目显示「美」或「英」+ IPA
+                      item.phoneticUs
+                        ? h('em', null, '美')
+                        : item.phoneticGb
+                          ? h('em', null, '英')
+                          : CJK_RE.test(String(item.word || ''))
+                            ? h('em', null, '拼音')
+                            : null,
+                      item.phoneticUs || item.phoneticGb
+                        ? formatPhonetic(firstReading(item.phoneticUs || item.phoneticGb)) || '—'
+                        : String(item.phonetic || '').trim() || '—',
                     ),
                     h('div', { className: 'dsd-cell-brief' }, item.brief || '（无释义摘要）'),
                     h('div', { className: 'dsd-cell-time' }, fmtTime(item.addedAt)),
@@ -884,7 +918,7 @@ window.__ModuleLoader__.load({
 
     /* ---------------- 划词浮层 ---------------- */
 
-    const SELECTION_PATTERN = /^[A-Za-z][A-Za-z'’\-]*(?:\s+[A-Za-z][A-Za-z'’\-]*){0,2}$/
+    const SELECTION_PATTERN = /^[A-Za-z\u4e00-\u9fff][A-Za-z\u4e00-\u9fff'’\- ]{0,39}$/
 
     function SelectionPopup(props) {
       const openPanel = props && props.openPanel ? props.openPanel : () => {}

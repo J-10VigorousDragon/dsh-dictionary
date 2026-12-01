@@ -15,6 +15,10 @@ import { fileURLToPath } from 'node:url'
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url))
 const PHONETIC_FILE = path.join(SRC_DIR, '..', 'data', 'phonetics.json.gz')
+const CEDICT_FILE = path.join(SRC_DIR, '..', 'data', 'cedict.json.gz')
+/** 含 CJK 统一表意文字 ⇒ 按汉英查询。 */
+const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
+const ZH_DICT_NAME = 'CC-CEDICT 汉英'
 
 const ROUTE = '/dict-rpc'
 const MAX_BODY = 1_000_000
@@ -209,6 +213,7 @@ export function apply(ctx, config = {}) {
   let runtime = null
   let runtimeError = null
   let phonetics = null
+  let cedict = null
 
   const ready = (async () => {
     try {
@@ -244,6 +249,20 @@ export function apply(ctx, config = {}) {
         /* ignore */
       }
     }
+    // 汉英表同理：没有它就只做英汉
+    try {
+      const { loadCedict } = await import('./host/cedict.js')
+      cedict = await loadCedict(CEDICT_FILE)
+    } catch (error) {
+      cedict = null
+      try {
+        ctx.logger?.warn?.(
+          `[dsh-dictionary] 汉英表未加载：${error instanceof Error ? error.message : String(error)}`,
+        )
+      } catch {
+        /* ignore */
+      }
+    }
   })()
 
   /** 给词条补上美音/英音（表里没有就留空，前端回退到词典自带音标）。 */
@@ -251,6 +270,12 @@ export function apply(ctx, config = {}) {
     if (!Array.isArray(entries) || !entries.length) return entries
     for (const entry of entries) {
       if (!entry) continue
+      // 汉英条目没有 IPA，拼音已在 phonetic 里，跳过
+      if (entry.lang === 'zh') {
+        entry.phoneticUs = ''
+        entry.phoneticGb = ''
+        continue
+      }
       let pair = null
       if (phonetics) {
         try {
@@ -265,13 +290,44 @@ export function apply(ctx, config = {}) {
     return entries
   }
 
+  /** 把 CC-CEDICT 记录转成与英汉一致的 entries 结构。 */
+  function toChineseEntries(hits) {
+    return hits.map((item) => ({
+      word: item.word,
+      trad: item.trad,
+      dict: ZH_DICT_NAME,
+      // 中文词条没有音标，用带声调的拼音占位，前端按 lang 区分展示
+      phonetic: item.pinyinTone,
+      definitions: item.definitions.map((text) => ({ pos: '', text })),
+      tags: [],
+      exchange: [],
+      lang: 'zh',
+    }))
+  }
+
   async function lookupResult(query) {
     const { hub, wordbook } = runtime
-    const result = await hub.lookup(query)
-    attachPhonetics(result.entries)
+    const isZh = CJK_RE.test(query)
+
+    let entries = []
+    let suggestions = []
+
+    if (isZh) {
+      if (cedict) {
+        const hits = cedict.lookup(query)
+        entries = toChineseEntries(hits)
+        if (!entries.length) suggestions = cedict.suggest(query, 12)
+      }
+    } else {
+      const result = await hub.lookup(query)
+      attachPhonetics(result.entries)
+      entries = result.entries
+      suggestions = result.suggestions
+    }
+
     const favorited = []
     const seen = new Set()
-    for (const entry of result.entries) {
+    for (const entry of entries) {
       const key = String(entry.word || '').toLowerCase()
       if (!key || seen.has(key)) continue
       seen.add(key)
@@ -280,8 +336,9 @@ export function apply(ctx, config = {}) {
     return {
       ok: true,
       query,
-      entries: result.entries,
-      suggestions: result.suggestions,
+      direction: isZh ? 'zh-en' : 'en-zh',
+      entries,
+      suggestions,
       favorited,
       wordbookCount: wordbook.count,
     }
@@ -301,6 +358,7 @@ export function apply(ctx, config = {}) {
           wordbookCount: wordbook.count,
           wordbookPath: settings.wordbookPath,
           phoneticsSize: phonetics ? phonetics.size : 0,
+          cedictSize: cedict ? cedict.size : 0,
         }
       }
       case 'lookup': {
@@ -312,6 +370,9 @@ export function apply(ctx, config = {}) {
         const query = String(payload.q || '').trim().slice(0, MAX_QUERY)
         const limit = Math.min(Math.max(Number(payload.limit) || 8, 1), 20)
         if (!query) return { ok: true, items: [] }
+        if (CJK_RE.test(query)) {
+          return { ok: true, items: cedict ? cedict.suggest(query, limit) : [] }
+        }
         return { ok: true, items: await hub.suggest(query, limit) }
       }
       case 'wordbook.list': {

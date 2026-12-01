@@ -80,7 +80,9 @@ check('status.ok', status.ok === true, status)
 check('识别到词库', Array.isArray(status.dictionaries) && status.dictionaries.length > 0, status.dictionaries)
 const readyDicts = (status.dictionaries || []).filter((item) => item.ok)
 check('词库可用', readyDicts.length > 0, status.dictionaries)
+check('汉英词表已加载', Number(status.cedictSize) > 100000, status.cedictSize)
 console.log('  词典：' + readyDicts.map((item) => item.name + '(' + item.wordcount + ')').join(' / '))
+console.log('  汉英 CC-CEDICT：' + status.cedictSize + ' 词条 · 双音标：' + status.phoneticsSize + ' 词条')
 
 console.log('== lookup ==')
 const apple = await rpc('lookup', { q: 'apple' })
@@ -102,6 +104,29 @@ check('生僻输入给候选', Array.isArray(missing.suggestions), missing.sugge
 const empty = await rpc('lookup', { q: '   ' })
 check('空查询被拒', empty.ok === false && Boolean(empty.error), empty)
 
+console.log('== 汉英（中文 → 英文）==')
+const zhPao = await rpc('lookup', { q: '跑' })
+check('跑 有结果', zhPao.ok && zhPao.entries.length > 0, zhPao)
+check('跑 方向是 zh-en', zhPao.direction === 'zh-en', zhPao.direction)
+check('跑 多音字两条', zhPao.entries.length === 2, zhPao.entries.length)
+check('跑 拼音带声调', zhPao.entries.every((e) => e.phonetic && e.lang === 'zh'), zhPao.entries.map((e) => e.phonetic))
+check('跑 释义是英文', zhPao.entries.some((e) => e.definitions.some((d) => /to run/i.test(d.text))), zhPao.entries.map((e) => e.definitions[0].text))
+console.log('  ' + zhPao.entries.map((e) => e.phonetic + ' → ' + e.definitions[0].text).join(' / '))
+
+const zhCn = await rpc('lookup', { q: '中国' })
+check('中国 有结果', zhCn.ok && zhCn.entries.length === 1, zhCn)
+check('中国 拼音正确', zhCn.entries[0] && zhCn.entries[0].phonetic === 'Zhōng guó', zhCn.entries[0] && zhCn.entries[0].phonetic)
+check('中国 释义含 China', zhCn.entries[0] && zhCn.entries[0].definitions.some((d) => d.text.includes('China')), zhCn.entries[0] && zhCn.entries[0].definitions)
+
+const zhTrad = await rpc('lookup', { q: '龍' })
+check('繁体 龍 能查到', zhTrad.ok && zhTrad.entries.length > 0, zhTrad)
+check('繁体返回简体 word', zhTrad.entries.every((e) => e.word === '龙'), zhTrad.entries.map((e) => e.word))
+check('繁体带 trad 字段', zhTrad.entries.every((e) => e.trad === '龍'), zhTrad.entries.map((e) => e.trad))
+
+const zhMiss = await rpc('lookup', { q: '这是不存在的词甲乙丙' })
+check('中文未收录不报错', zhMiss.ok === true && zhMiss.direction === 'zh-en' && zhMiss.entries.length === 0, zhMiss)
+check('中文未收录给候选', Array.isArray(zhMiss.suggestions), zhMiss.suggestions)
+
 console.log('== suggest ==')
 const suggest = await rpc('suggest', { q: 'serend', limit: 20 })
 check(
@@ -113,6 +138,11 @@ const suggestTight = await rpc('suggest', { q: 'serendipity', limit: 5 })
 check('suggest 精确前缀命中 serendipity', suggestTight.ok && suggestTight.items.includes('serendipity'), suggestTight.items)
 console.log('  ' + suggest.items.slice(0, 6).join(', '))
 
+const zhSuggest = await rpc('suggest', { q: '中', limit: 6 })
+check('中文 suggest 有候选', zhSuggest.ok && zhSuggest.items.length > 0, zhSuggest.items)
+check('中文 suggest 均以前缀开头', zhSuggest.items.every((item) => item.startsWith('中')), zhSuggest.items)
+console.log('  ' + zhSuggest.items.join(', '))
+
 console.log('== wordbook ==')
 const added = await rpc('wordbook.add', {
   word: first.word,
@@ -121,6 +151,19 @@ const added = await rpc('wordbook.add', {
   dictName: first.dict,
 })
 check('收藏成功', added.ok && added.count === 1, added)
+
+const addedZh = await rpc('wordbook.add', {
+  word: '中国',
+  phonetic: 'Zhōng guó',
+  brief: 'China',
+  dictName: 'CC-CEDICT 汉英',
+})
+check('中文词可收藏', addedZh.ok && addedZh.count === 2, addedZh)
+const zhItem = (addedZh.items || []).find((item) => item.word === '中国')
+check('中文收藏保留拼音', Boolean(zhItem && zhItem.phonetic === 'Zhōng guó'), zhItem)
+check('中文收藏无 IPA 字段', Boolean(zhItem && !zhItem.phoneticUs && !zhItem.phoneticGb), zhItem)
+await rpc('wordbook.remove', { word: '中国' })
+check('中文词可删除', (await rpc('wordbook.list')).items.every((item) => item.word !== '中国'), true)
 
 const added2 = await rpc('wordbook.add', { word: 'serendipity', brief: '意外发现珍奇事物的运气' })
 check('第二条收藏', added2.ok && added2.count === 2, added2)
