@@ -114,6 +114,10 @@ window.__ModuleLoader__.load({
       return formatPhonetic(entry && entry.phoneticGb)
     }
     function anyPhonetic(entry) {
+      // 汉英条目：phonetic 是拼音，原样保存，不能套 IPA 的斜杠
+      if (entry && (entry.lang === 'zh' || entry.dict === ZH_DICT_NAME)) {
+        return String(entry.phonetic || '')
+      }
       return usPhonetic(entry) || gbPhonetic(entry) || formatPhonetic(entry && entry.phonetic)
     }
 
